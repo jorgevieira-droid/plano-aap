@@ -24,10 +24,41 @@ const INSTRUMENT_FORM_TYPE_VALUES = new Set<string>(INSTRUMENT_FORM_TYPES.map(t 
 
 const sortAZ = (a: string, b: string) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' });
 
-const chunkArray = <T,>(items: T[], size = 500): T[][] => {
+const chunkArray = <T,>(items: T[], size = 150): T[][] => {
   const chunks: T[][] = [];
   for (let i = 0; i < items.length; i += size) chunks.push(items.slice(i, i + size));
   return chunks;
+};
+
+// Lê todas as páginas (o backend devolve no máximo 1.000 linhas por consulta).
+const fetchAllPages = async (build: () => any, pageSize = 1000): Promise<any[]> => {
+  const out: any[] = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await build().range(from, from + pageSize - 1);
+    if (error) throw error;
+    out.push(...(data || []));
+    if ((data || []).length < pageSize) break;
+  }
+  return out;
+};
+
+// Consulta `.in(column, ids)` em lotes, para a URL não estourar o limite do servidor.
+const fetchInChunks = async (
+  table: string,
+  select: string,
+  column: string,
+  ids: string[],
+  extra?: (q: any) => any,
+): Promise<any[]> => {
+  const out: any[] = [];
+  for (const chunk of chunkArray(ids)) {
+    const rows = await fetchAllPages(() => {
+      const q = (supabase as any).from(table).select(select).in(column, chunk).order(column).order('id');
+      return extra ? extra(q) : q;
+    });
+    out.push(...rows);
+  }
+  return out;
 };
 
 const slugify = (s: string) =>
@@ -182,12 +213,11 @@ export default function ExtracaoBasesInstrumentosPage() {
       if (!programa) return [] as string[];
       const set = new Set<string>();
 
-      const { data: registrosData, error: registrosError } = await (supabase as any)
+      const registrosData = await fetchAllPages(() => (supabase as any)
         .from('registros_acao')
         .select('id, tipo')
         .contains('programa', [programa])
-        .limit(5000);
-      if (registrosError) throw registrosError;
+        .order('id'));
       (registrosData || []).forEach((r: any) => {
         const normalized = normalizeAcaoTipo(r.tipo) as string;
         if (INSTRUMENT_FORM_TYPE_VALUES.has(normalized)) set.add(normalized);
@@ -195,15 +225,8 @@ export default function ExtracaoBasesInstrumentosPage() {
 
       const registroIds = Array.from(new Set((registrosData || []).map((r: any) => r.id).filter(Boolean))) as string[];
 
-      for (const ids of chunkArray(registroIds)) {
-        const { data: responsesData, error: responsesError } = await (supabase as any)
-          .from('instrument_responses')
-          .select('form_type, registro_acao_id')
-          .in('registro_acao_id', ids)
-          .limit(5000);
-        if (responsesError) throw responsesError;
-        (responsesData || []).forEach((r: any) => r.form_type && set.add(r.form_type));
-      }
+      const responsesData = await fetchInChunks('instrument_responses', 'id, form_type, registro_acao_id', 'registro_acao_id', registroIds);
+      responsesData.forEach((r: any) => r.form_type && set.add(r.form_type));
 
       const probes = await Promise.all(
         Object.entries(DEDICATED_TABLES).map(async ([formType, table]) => {
@@ -281,19 +304,17 @@ export default function ExtracaoBasesInstrumentosPage() {
           .sort((a: any, b: any) => sortAZ(a.nome, b.nome));
       }
 
-      const { data, error } = await (supabase as any)
+      const data = await fetchAllPages(() => (supabase as any)
         .from('registros_acao')
-        .select('aap_id')
+        .select('id, aap_id')
         .in('tipo', actionTypeAliases(instrumento))
         .contains('programa', [programa])
-        .limit(5000);
-      if (error) throw error;
+        .order('id'));
       const ids = Array.from(new Set((data || []).map((r: any) => r.aap_id).filter(Boolean))) as string[];
       if (!ids.length) return [];
-      const { data: profs, error: profsError } = await supabase.from('profiles').select('id, nome').in('id', ids);
-      if (profsError) throw profsError;
+      const profs = await fetchInChunks('profiles', 'id, nome', 'id', ids);
       return (profs || [])
-        .map(p => ({ id: p.id, nome: p.nome || '—' }))
+        .map((p: any) => ({ id: p.id as string, nome: (p.nome || '—') as string }))
         .sort((a, b) => sortAZ(a.nome, b.nome));
     },
     enabled: !!programa && !!instrumento,
@@ -387,30 +408,28 @@ export default function ExtracaoBasesInstrumentosPage() {
         return { rows };
       }
 
-      let q = (supabase as any).from('registros_acao').select('*')
-        .in('tipo', actionTypeAliases(instrumento))
-        .contains('programa', [programa])
-        .order('data', { ascending: false })
-        .limit(10000);
-      if (atorId !== 'todos') q = q.eq('aap_id', atorId);
-      if (entidadeId !== 'todos') q = q.eq('escola_id', entidadeId);
-      if (status !== 'todos') q = q.eq('status', status);
-      if (dataInicio) q = q.gte('data', dataInicio);
-      if (dataFim) q = q.lte('data', dataFim);
-      const { data: regs, error } = await q;
-      if (error) throw error;
-      const registros = regs || [];
+      const registros = await fetchAllPages(() => {
+        let q = (supabase as any).from('registros_acao').select('*')
+          .in('tipo', actionTypeAliases(instrumento))
+          .contains('programa', [programa])
+          .order('data', { ascending: false })
+          .order('id');
+        if (atorId !== 'todos') q = q.eq('aap_id', atorId);
+        if (entidadeId !== 'todos') q = q.eq('escola_id', entidadeId);
+        if (status !== 'todos') q = q.eq('status', status);
+        if (dataInicio) q = q.gte('data', dataInicio);
+        if (dataFim) q = q.lte('data', dataFim);
+        return q;
+      });
       const registroIds = registros.map((r: any) => r.id);
 
       const respByReg = new Map<string, any>();
       if (registroIds.length && dedicated) {
-        const { data, error: respError } = await (supabase as any).from(dedicated).select('*').in('registro_acao_id', registroIds).limit(10000);
-        if (respError) throw respError;
+        const data = await fetchInChunks(dedicated, '*', 'registro_acao_id', registroIds);
         (data || []).forEach((r: any) => { if (!respByReg.has(r.registro_acao_id)) respByReg.set(r.registro_acao_id, r); });
       } else if (registroIds.length) {
-        const { data, error: respError } = await (supabase as any).from('instrument_responses')
-          .select('responses, registro_acao_id').eq('form_type', instrumento).in('registro_acao_id', registroIds).limit(10000);
-        if (respError) throw respError;
+        const data = await fetchInChunks('instrument_responses', 'id, responses, registro_acao_id', 'registro_acao_id', registroIds,
+          q => q.eq('form_type', instrumento));
         (data || []).forEach((r: any) => { if (!respByReg.has(r.registro_acao_id)) respByReg.set(r.registro_acao_id, r.responses || {}); });
       }
 
@@ -419,13 +438,11 @@ export default function ExtracaoBasesInstrumentosPage() {
       const nomes: Record<string, string> = {};
       const escolas: Record<string, string> = {};
       if (aapIds.length) {
-        const { data: profs, error: profsError } = await supabase.from('profiles').select('id, nome').in('id', aapIds);
-        if (profsError) throw profsError;
-        (profs || []).forEach(p => { nomes[p.id] = p.nome || '—'; });
+        const profs = await fetchInChunks('profiles', 'id, nome', 'id', aapIds);
+        (profs || []).forEach((p: any) => { nomes[p.id] = p.nome || '—'; });
       }
       if (escIds.length) {
-        const { data: escs, error: escsError } = await (supabase as any).from('escolas').select('id, nome').in('id', escIds);
-        if (escsError) throw escsError;
+        const escs = await fetchInChunks('escolas', 'id, nome', 'id', escIds);
         (escs || []).forEach((e: any) => { escolas[e.id] = e.nome || '—'; });
       }
 
