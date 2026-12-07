@@ -94,6 +94,85 @@ const isRatingField = (f: InstrumentField) =>
 const isTextField = (f: InstrumentField) =>
   f.field_type === "textarea" || f.field_type === "text" || f.field_type === "string";
 
+export interface NarrativeTextField {
+  key: string;
+  label: string;
+}
+
+/** Campos descritivos que devem alimentar a análise, incluindo chaves de formulários antigos. */
+export const NARRATIVE_TEXT_FIELDS: Record<string, NarrativeTextField[]> = {
+  registro_aula_compartilhada: [
+    { key: "desafios_vivenciados", label: "Desafios Vivenciados" },
+    { key: "anotacoes", label: "Anotações" },
+  ],
+  registro_formacao_coletiva: [
+    { key: "anotacoes_formacao", label: "Anotações Formação" },
+    { key: "desafios", label: "Desafios" },
+    { key: "destaques_desafios", label: "Destaques Desafios" },
+  ],
+  registro_consultoria_pedagogica: [
+    { key: "boas_praticas", label: "Boas Práticas" },
+    { key: "pontos_preocupacao", label: "Pontos de Preocupação" },
+    { key: "encaminhamentos", label: "Encaminhamentos" },
+  ],
+  registro_apoio_presencial: [
+    { key: "devolutiva_temas", label: "Devolutiva Temas" },
+    { key: "evidencias_observacao", label: "Evidências Observação" },
+    { key: "devolutiva_participacao", label: "Devolutiva Participação" },
+    { key: "devolutiva_encaminhamentos", label: "Devolutiva Encaminhamentos" },
+    { key: "evidencias_trabalhadas", label: "Evidências Trabalhadas" },
+    { key: "foco_escolhido_professor", label: "Foco Escolhido Professor" },
+    { key: "encaminhamentos_professor", label: "Encaminhamentos Professor" },
+    { key: "obrig_sugestoes", label: "Obrig. Sugestões" },
+    { key: "plan_evidencias", label: "Plan. Evidências" },
+    { key: "obrig_combinados", label: "Obrig. Combinados" },
+    { key: "obrig_aspectos_pratica", label: "Obrig. Aspectos Prática" },
+    { key: "obrig_perguntas_reflexao", label: "Obrig. Perguntas Reflexão" },
+    { key: "gestao_evidencias", label: "Gestão Evidências" },
+    { key: "estr_evidencias", label: "Estr. Evidências" },
+  ],
+  registro_planejamento_conjunto: [
+    { key: "anotacoes", label: "Anotações" },
+    { key: "contribuicoes", label: "Contribuições" },
+    { key: "relato_desafios", label: "Relato Desafios" },
+    { key: "monitoramento_aula", label: "Monitoramento Aula" },
+    { key: "eficacia_justificativa", label: "Eficácia Justificativa" },
+    { key: "participacao_professor", label: "Participação Professor" },
+    { key: "contribuicoes_planejamento", label: "Contribuições Planejamento" },
+  ],
+  registro_encaminhamentos_internos: [
+    { key: "informacao_interna", label: "Informação Interna" },
+  ],
+  registro_apoio_coordenador: [
+    { key: "encaminhamentos_quais", label: "Encaminhamentos Quais" },
+  ],
+};
+
+export const resolveNarrativeTextFields = (
+  formType: string,
+  fields: InstrumentField[],
+): NarrativeTextField[] =>
+  NARRATIVE_TEXT_FIELDS[formType] ??
+  fields.filter(isTextField).map((f) => ({ key: f.field_key, label: f.label }));
+
+export const narrativeTextValues = (value: unknown): string[] => {
+  if (typeof value === "string") return value.trim() ? [value.trim()] : [];
+  if (Array.isArray(value)) return value.flatMap(narrativeTextValues);
+  return [];
+};
+
+export const buildNarrativeTextSamples = (
+  textFields: NarrativeTextField[],
+  registroIds: string[],
+  responsesByRegistro: Map<string, Record<string, any>>,
+) =>
+  textFields.map((field) => {
+    const values = registroIds.flatMap((id) =>
+      narrativeTextValues(responsesByRegistro.get(id)?.[field.key]),
+    );
+    return { field_key: field.key, label: field.label, values };
+  });
+
 export function useNarrativeReport() {
   return useMutation<NarrativeReport, Error, { filters: NarrativeFilters; fields: InstrumentField[] }>({
     mutationFn: async ({ filters, fields }) => {
@@ -118,7 +197,7 @@ export function useNarrativeReport() {
       // 2. Fetch responses
       const dedicated = DEDICATED_TABLES[filters.instrumento];
       const ratingFields = fields.filter(isRatingField);
-      const textFields = fields.filter(isTextField);
+      const textFields = resolveNarrativeTextFields(filters.instrumento, fields);
       type RowResp = Record<string, any>;
       let responsesByRegistro = new Map<string, RowResp>();
 
@@ -126,7 +205,10 @@ export function useNarrativeReport() {
         if (dedicated && !hasRegistroAcaoLink(dedicated)) {
           // Tabela agregada sem vínculo com registros_acao — sem respostas por registro
         } else if (dedicated) {
-          const fieldKeys = fields.map((f) => f.field_key);
+          const fieldKeys = Array.from(new Set([
+            ...fields.map((f) => f.field_key),
+            ...textFields.map((f) => f.key),
+          ]));
           const cols = ["id", "registro_acao_id", ...fieldKeys].join(", ");
           const { data, error } = await (supabase as any)
             .from(dedicated)
@@ -193,15 +275,11 @@ export function useNarrativeReport() {
       });
 
       // 4. Text samples per field
-      const textSamples = textFields.map((f) => {
-        const values: string[] = [];
-        for (const r of regsWithResp) {
-          const resp = responsesByRegistro.get(r.id)!;
-          const v = resp[f.field_key];
-          if (typeof v === "string" && v.trim()) values.push(v.trim());
-        }
-        return { field_key: f.field_key, label: f.label, values };
-      });
+      const textSamples = buildNarrativeTextSamples(
+        textFields,
+        regsWithResp.map((r) => r.id),
+        responsesByRegistro,
+      );
 
       // 4b. Campos de texto genéricos (registro / programação)
       const genericFields = GENERIC_TEXT_FIELDS[filters.instrumento] || [];
