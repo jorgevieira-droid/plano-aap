@@ -1,46 +1,18 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import React, { useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import { clearPersistedFilters } from '@/hooks/usePersistedState';
 import { resetLandingRedirect } from '@/lib/landingRedirect';
 import { User, Session } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
+import { AuthContext } from './auth-context';
+import type { AppRole, ProgramaType, UserProfile, RoleTier } from './auth-context';
 
-export type AppRole = 
-  | 'admin' 
-  | 'gestor' 
-  | 'n3_coordenador_programa'
-  | 'n4_1_cped'
-  | 'n4_2_gpi'
-  | 'n5_formador'
-  | 'n6_coord_pedagogico'
-  | 'n7_professor'
-  | 'n8_equipe_tecnica'
-  // Legacy roles (kept for compatibility)
-  | 'aap_inicial' 
-  | 'aap_portugues' 
-  | 'aap_matematica';
-
-export type ProgramaType = 'escolas' | 'regionais' | 'redes_municipais';
-
-export interface UserProfile {
-  id: string;
-  nome: string;
-  email: string;
-  telefone?: string;
-  role: AppRole;
-  programas?: ProgramaType[];
-  entidadeIds?: string[];
-  mustChangePassword?: boolean;
-  segmento?: string | null;
-  componente?: string | null;
-}
+export type { AppRole, ProgramaType, UserProfile, RoleTier } from './auth-context';
 
 // Role tier helpers
 const MANAGER_ROLES: AppRole[] = ['admin', 'gestor', 'n3_coordenador_programa'];
 const OPERATIONAL_ROLES: AppRole[] = ['n4_1_cped', 'n4_2_gpi', 'n5_formador', 'aap_inicial', 'aap_portugues', 'aap_matematica'];
 const LOCAL_ROLES: AppRole[] = ['n6_coord_pedagogico', 'n7_professor'];
 const OBSERVER_ROLES: AppRole[] = ['n8_equipe_tecnica'];
-
-export type RoleTier = 'admin' | 'manager' | 'operational' | 'local' | 'observer';
 
 function getRoleTier(role: AppRole | undefined): RoleTier {
   if (!role) return 'local';
@@ -51,40 +23,6 @@ function getRoleTier(role: AppRole | undefined): RoleTier {
   if (OBSERVER_ROLES.includes(role)) return 'observer';
   return 'local';
 }
-
-interface AuthContextType {
-  user: User | null;
-  session: Session | null;
-  profile: UserProfile | null;
-  isAuthenticated: boolean;
-  isLoading: boolean;
-  login: (email: string, password: string) => Promise<{ error: string | null }>;
-  logout: () => Promise<void>;
-  // Legacy booleans (kept for compatibility)
-  isAdmin: boolean;
-  isGestor: boolean;
-  isAAP: boolean;
-  isAdminOrGestor: boolean;
-  // New role tier helpers
-  roleTier: RoleTier;
-  isManager: boolean;
-  isOperational: boolean;
-  isLocal: boolean;
-  isObserver: boolean;
-  hasRole: (role: AppRole) => boolean;
-  mustChangePassword: boolean;
-  refreshProfile: () => Promise<void>;
-  // Role simulation (admin only)
-  isRealAdmin: boolean;
-  isSimulating: boolean;
-  simulatedRole: AppRole | null;
-  setSimulatedRole: (role: AppRole | null) => void;
-  simulatedPrograma: ProgramaType | null;
-  setSimulatedPrograma: (programa: ProgramaType | null) => void;
-  effectiveProgramas: ProgramaType[] | undefined;
-}
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
