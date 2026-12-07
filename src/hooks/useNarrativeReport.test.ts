@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { InstrumentField } from "@/hooks/useInstrumentFields";
 import {
   buildNarrativeTextSamples,
+  chunkArray,
   NARRATIVE_TEXT_FIELDS,
   resolveNarrativeTextFields,
 } from "@/hooks/useNarrativeReport";
@@ -87,5 +88,17 @@ describe("campos descritivos do relatório narrativo", () => {
     for (const [formType, keys] of Object.entries(expectedKeys)) {
       expect(NARRATIVE_TEXT_FIELDS[formType].map((field) => field.key)).toEqual(keys);
     }
+  });
+});
+
+describe("consultas do relatório narrativo em lotes", () => {
+  it("divide 667 IDs em lotes de até 150 sem perder nenhum", () => {
+    const ids = Array.from({ length: 667 }, (_, index) => `registro-${index + 1}`);
+
+    const chunks = chunkArray(ids);
+
+    expect(chunks.map((chunk) => chunk.length)).toEqual([150, 150, 150, 150, 67]);
+    expect(chunks.every((chunk) => chunk.length <= 150)).toBe(true);
+    expect(chunks.flat()).toEqual(ids);
   });
 });

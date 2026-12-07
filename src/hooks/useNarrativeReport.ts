@@ -29,6 +29,43 @@ const actionTypeAliases = (formType: string) => {
   return Array.from(aliases);
 };
 
+export const chunkArray = <T,>(items: T[], size = 150): T[][] => {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) chunks.push(items.slice(i, i + size));
+  return chunks;
+};
+
+// O backend devolve no máximo 1.000 linhas por consulta.
+const fetchAllPages = async (build: () => any, pageSize = 1000): Promise<any[]> => {
+  const out: any[] = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await build().range(from, from + pageSize - 1);
+    if (error) throw error;
+    out.push(...(data || []));
+    if ((data || []).length < pageSize) break;
+  }
+  return out;
+};
+
+// Consulta `.in(column, ids)` em lotes para não estourar o limite de tamanho da URL.
+const fetchInChunks = async (
+  table: string,
+  select: string,
+  column: string,
+  ids: string[],
+  extra?: (query: any) => any,
+): Promise<any[]> => {
+  const out: any[] = [];
+  for (const chunk of chunkArray(ids)) {
+    const rows = await fetchAllPages(() => {
+      const query = (supabase as any).from(table).select(select).in(column, chunk).order(column).order("id");
+      return extra ? extra(query) : query;
+    });
+    out.push(...rows);
+  }
+  return out;
+};
+
 /** Campos de texto que não vivem nas respostas do instrumento, e sim no registro/programação */
 type GenericTextField = { key: string; label: string; source: "registro" | "programacao" };
 const GENERIC_TEXT_FIELDS: Record<string, GenericTextField[]> = {
@@ -210,23 +247,18 @@ export function useNarrativeReport() {
             ...textFields.map((f) => f.key),
           ]));
           const cols = ["id", "registro_acao_id", ...fieldKeys].join(", ");
-          const { data, error } = await (supabase as any)
-            .from(dedicated)
-            .select(cols)
-            .in("registro_acao_id", registroIds)
-            .limit(5000);
-          if (error) throw error;
+          const data = await fetchInChunks(dedicated, cols, "registro_acao_id", registroIds);
           (data || []).forEach((r: any) => {
             if (!responsesByRegistro.has(r.registro_acao_id)) responsesByRegistro.set(r.registro_acao_id, r);
           });
         } else {
-          const { data, error } = await (supabase as any)
-            .from("instrument_responses")
-            .select("registro_acao_id, responses")
-            .eq("form_type", filters.instrumento)
-            .in("registro_acao_id", registroIds)
-            .limit(5000);
-          if (error) throw error;
+          const data = await fetchInChunks(
+            "instrument_responses",
+            "registro_acao_id, responses",
+            "registro_acao_id",
+            registroIds,
+            (query) => query.eq("form_type", filters.instrumento),
+          );
           (data || []).forEach((r: any) => {
             if (!responsesByRegistro.has(r.registro_acao_id))
               responsesByRegistro.set(r.registro_acao_id, r.responses || {});
@@ -289,11 +321,7 @@ export function useNarrativeReport() {
           const progIds = Array.from(new Set(regs.map((r) => r.programacao_id).filter(Boolean)));
           if (progIds.length > 0) {
             const progCols = ["id", ...genericFields.filter((g) => g.source === "programacao").map((g) => g.key)].join(", ");
-            const { data: progs } = await (supabase as any)
-              .from("programacoes")
-              .select(progCols)
-              .in("id", progIds)
-              .limit(5000);
+            const progs = await fetchInChunks("programacoes", progCols, "id", progIds).catch(() => []);
             (progs || []).forEach((p: any) => progById.set(p.id, p));
           }
         }
@@ -329,10 +357,7 @@ export function useNarrativeReport() {
       const escolaIds = Array.from(escolaCounts.keys());
       let rankingEntidades: NarrativeReport["rankingEntidades"] = [];
       if (escolaIds.length > 0) {
-        const { data: escolas } = await (supabase as any)
-          .from("escolas")
-          .select("id, nome")
-          .in("id", escolaIds);
+        const escolas = await fetchInChunks("escolas", "id, nome", "id", escolaIds).catch(() => []);
         const nameById = new Map<string, string>();
         (escolas || []).forEach((e: any) => nameById.set(e.id, e.nome || "—"));
         rankingEntidades = Array.from(escolaCounts.entries())
@@ -344,10 +369,7 @@ export function useNarrativeReport() {
       const atorIds = Array.from(atorCounts.keys());
       let rankingAtores: NarrativeReport["rankingAtores"] = [];
       if (atorIds.length > 0) {
-        const { data: perfis } = await (supabase as any)
-          .from("profiles")
-          .select("id, nome")
-          .in("id", atorIds);
+        const perfis = await fetchInChunks("profiles", "id, nome", "id", atorIds).catch(() => []);
         const nomeById = new Map<string, string>();
         (perfis || []).forEach((p: any) => nomeById.set(p.id, p.nome || "—"));
         rankingAtores = Array.from(atorCounts.entries())
