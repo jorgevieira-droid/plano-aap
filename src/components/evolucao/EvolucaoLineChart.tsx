@@ -146,7 +146,7 @@ export function EvolucaoLineChart({ avaliacoes, dimensoesLabels, dimensoesKeys, 
                         <div className="w-3 h-3 rounded-full" style={{ backgroundColor: stat.color }} />
                         {stat.isRequired && <Asterisk className="w-3 h-3 text-primary" />}
                       </div>
-                      <div className="text-xs text-muted-foreground truncate mb-1" title={stat.name}>
+                      <div className="min-w-0 break-words text-xs leading-snug text-muted-foreground mb-1" title={stat.name}>
                         {stat.name}
                         {stat.isRequired && <span className="text-primary font-semibold ml-1">*</span>}
                       </div>
