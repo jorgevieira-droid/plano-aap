@@ -24,6 +24,8 @@ Dar a N1–N5 uma página onde se escolhe um professor e se vê, em ordem cronol
 - Filtros: Programa, Escola, Professor, Período (de/até).
 - A lista de professores junta o cadastro de atores com os nomes digitados nas ações, usando o mesmo critério já adotado nos relatórios: Professor + Escola (ignorando maiúsculas, acentos e espaços extras).
 - Listas em ordem alfabética.
+- Quando a ação tem o professor vinculado ao cadastro, vale esse vínculo; quando só há o nome digitado, vale o nome. Nomes escritos de formas diferentes para a mesma pessoa aparecerão como professores separados, e a tela avisará quando houver nomes parecidos na mesma escola.
+- Notas de encontros, formações, coordenação, escola ou rede não são atribuídas aos professores presentes.
 
 ### 2. Resumo do professor
 - Total de acompanhamentos no período, data do primeiro e do último, quantidade por tipo de formulário.
@@ -37,6 +39,7 @@ Dar a N1–N5 uma página onde se escolhe um professor e se vê, em ordem cronol
 ### 4. Evolução por formulário
 - Um bloco por formulário, cada um com sua própria escala (nunca misturar 0–3 com 1–4).
 - Gráfico de linha da média por ação e mapa de calor questão × data, reaproveitando os componentes que já existem.
+- Questão sem resposta aparece como "—", sem cor e fora das médias (hoje ela é pintada como zero).
 - Regra de média mantida: zero é "não se aplica" e fica fora, exceto nas escalas 0–2/0–3, em que zero é nota válida.
 
 ### 5. Exportação
@@ -64,6 +67,9 @@ Dar a N1–N5 uma página onde se escolhe um professor e se vê, em ordem cronol
   - `relatorios_visita_tecnica_microciclos` (`professor_observado`, `nota_q17..q22`).
   - Consultas `.in()` em lotes de 150, com paginação.
   - Rótulos e escalas vindos de `instrument_fields`; para as tabelas dedicadas, dos arquivos de configuração dos formulários.
+- `EvolucaoLineChart`, `EvolucaoMatrix`, `EvolucaoPdfContent`: receber `scaleMin` e rótulos da escala; não converter ausência em 0; um painel por formulário + escala, em vez do maior `scale_max` do tipo.
+- Identidade: 1) `instrument_responses.professor_id`; 2) `programacoes.apoio_professor_id`; 3) nome normalizado + `escola_id`.
+- Microciclos: conferir se há a mesma ação gravada em mais de uma origem antes de somar, para não duplicar.
 - `Sidebar.tsx` e `AppLayout.tsx`: retirar `disabled` e incluir a rota nas listas estáticas dos papéis `admin`, `gestor`, `n3_coordenador_programa`, `n4_1_cped`, `n4_2_gpi`, `n5_formador`.
 - Sem mudança de estrutura no banco. Migração só se a etapa 1 mostrar leitura bloqueada.
 
