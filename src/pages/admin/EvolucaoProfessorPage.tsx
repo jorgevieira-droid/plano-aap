@@ -1,555 +1,248 @@
-import { useState, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { createRoot } from 'react-dom/client';
-import { Download, Loader2, Eye, MessageSquare, Calendar } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { Navigate } from 'react-router-dom';
+import { Download, Loader2, TrendingUp, TrendingDown, Minus, FileSpreadsheet, ChevronDown, ChevronUp, Info, UserSearch, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
-import { supabase } from '@/integrations/supabase/client';
+import * as XLSX from 'xlsx';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useAuth } from '@/contexts/AuthContext';
 import { EvolucaoMatrix } from '@/components/evolucao/EvolucaoMatrix';
-import { EvolucaoObservacoes } from '@/components/evolucao/EvolucaoObservacoes';
-import { EvolucaoPdfSection1, EvolucaoPdfSection2, EvolucaoPdfSection3 } from '@/components/evolucao/EvolucaoPdfContent';
-import type { EvolucaoPdfContentProps } from '@/components/evolucao/EvolucaoPdfContent';
 import { EvolucaoLineChart } from '@/components/evolucao/EvolucaoLineChart';
 import type { DynamicAvaliacao, DimensionGroup } from '@/components/evolucao/EvolucaoLineChart';
-import type { InstrumentField } from '@/hooks/useInstrumentFields';
 import { usePersistedState } from '@/hooks/usePersistedState';
+import { useEvolucaoProfessor, type EvolucaoEvento, type Fonte, type FonteKey } from '@/hooks/useEvolucaoProfessor';
+import { mediaNotas, nomesParecidos, tendencia, type Tendencia } from '@/lib/evolucaoProfessor';
 
-interface Escola {
-  id: string;
-  nome: string;
-}
-
-interface Professor {
-  id: string;
-  nome: string;
-  componente: string;
-  ano_serie: string;
-  segmento: string;
-}
-
-const componenteLabels: Record<string, string> = {
-  matematica: 'Matemática',
-  portugues: 'Língua Portuguesa',
-  lingua_portuguesa: 'Língua Portuguesa',
-  alfabetizacao: 'Alfabetização',
-  polivalente: 'Polivalente',
+const TODOS = 'todos';
+const PROGRAMA_LABELS: Record<string, string> = {
+  escolas: 'Programa de Escolas',
+  regionais: 'Regionais de Ensino',
+  redes_municipais: 'Redes Municipais',
 };
+const GROUP_PALETTE = ['217, 80%, 55%', '38, 92%, 50%', '142, 65%, 45%', '280, 60%, 55%', '190, 70%, 45%', '0, 70%, 55%', '320, 60%, 50%'];
+const ptSort = (a: string, b: string) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' });
+const fmtData = (iso: string) => iso.slice(0, 10).split('-').reverse().join('/');
+const fmtNota = (n: number | null) => (n === null ? '—' : n.toFixed(1).replace('.', ','));
 
-const segmentoLabels: Record<string, string> = {
-  anos_iniciais: 'Anos Iniciais',
-  anos_finais: 'Anos Finais',
-  ensino_medio: 'Ensino Médio',
-  eja: 'EJA',
-  todos: 'Todos os Segmentos',
-};
-
-// Generate year options from 2024 to current year
-const currentYear = new Date().getFullYear();
-const yearOptions = Array.from({ length: currentYear - 2023 }, (_, i) => 2024 + i);
-
-const monthOptions = [
-  { value: '0', label: 'Todos os meses' },
-  { value: '1', label: 'Janeiro' },
-  { value: '2', label: 'Fevereiro' },
-  { value: '3', label: 'Março' },
-  { value: '4', label: 'Abril' },
-  { value: '5', label: 'Maio' },
-  { value: '6', label: 'Junho' },
-  { value: '7', label: 'Julho' },
-  { value: '8', label: 'Agosto' },
-  { value: '9', label: 'Setembro' },
-  { value: '10', label: 'Outubro' },
-  { value: '11', label: 'Novembro' },
-  { value: '12', label: 'Dezembro' },
-];
-
-const RATING_FIELD_TYPES = ['rating', 'scale'];
-const EVOLUCAO_FORM_TYPES = ['observacao_aula', 'registro_apoio_presencial'] as const;
-type EvolucaoFormType = typeof EVOLUCAO_FORM_TYPES[number];
-
-interface EvolucaoConfig {
-  formType: EvolucaoFormType;
-  title: string;
-  chartTitle: string;
-  matrixTitle: string;
-  observationsTitle: string;
-  itemLabel: string;
-  includeZeroValues: boolean;
+function TendenciaBadge({ t }: { t: Tendencia | null }) {
+  if (!t) return <span className="text-xs text-muted-foreground">Uma ação no período</span>;
+  const map = {
+    subiu: { Icon: TrendingUp, label: 'Subiu', cls: 'text-success' },
+    manteve: { Icon: Minus, label: 'Manteve', cls: 'text-muted-foreground' },
+    caiu: { Icon: TrendingDown, label: 'Caiu', cls: 'text-destructive' },
+  }[t];
+  return (
+    <span className={`inline-flex items-center gap-1 text-sm font-medium ${map.cls}`}>
+      <map.Icon className="w-4 h-4" /> {map.label}
+    </span>
+  );
 }
-
-const EVOLUCAO_CONFIGS: Record<EvolucaoFormType, EvolucaoConfig> = {
-  observacao_aula: {
-    formType: 'observacao_aula',
-    title: 'Histórico — Observação de Aula',
-    chartTitle: 'Evolução por Visita — Observação de Aula',
-    matrixTitle: 'Evolução por Dimensão — Observação de Aula',
-    observationsTitle: 'Observações — Observação de Aula',
-    itemLabel: 'Visita',
-    includeZeroValues: false,
-  },
-  registro_apoio_presencial: {
-    formType: 'registro_apoio_presencial',
-    title: 'Histórico — Apoio Presencial',
-    chartTitle: 'Evolução por Registro — Apoio Presencial',
-    matrixTitle: 'Evolução por Dimensão — Apoio Presencial',
-    observationsTitle: 'Observações — Apoio Presencial',
-    itemLabel: 'Registro',
-    includeZeroValues: true,
-  },
-};
 
 export default function EvolucaoProfessorPage() {
-  const { isAdmin, isGestor, profile } = useAuth();
-  const navigate = useNavigate();
-  useEffect(() => {
-    if (!isAdmin) navigate('/unauthorized', { replace: true });
-  }, [isAdmin, navigate]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [isExportingPdf, setIsExportingPdf] = useState(false);
-  
-  // Filters
-  const [selectedEscolaId, setSelectedEscolaId] = usePersistedState<string>('evolucao-professor:selectedEscolaId', '');
-  const [selectedProfessorId, setSelectedProfessorId] = usePersistedState<string>('evolucao-professor:selectedProfessorId', '');
-  const [selectedYear, setSelectedYear] = usePersistedState<string>('evolucao-professor:selectedYear', String(currentYear));
-  const [selectedMonth, setSelectedMonth] = usePersistedState<string>('evolucao-professor:selectedMonth', '0');
-  
-  // Data
-  const [escolas, setEscolas] = useState<Escola[]>([]);
-  const [professores, setProfessores] = useState<Professor[]>([]);
-  const [avaliacoesByType, setAvaliacoesByType] = useState<Record<EvolucaoFormType, DynamicAvaliacao[]>>({
-    observacao_aula: [],
-    registro_apoio_presencial: [],
-  });
-  const [instrumentFieldsByType, setInstrumentFieldsByType] = useState<Record<EvolucaoFormType, InstrumentField[]>>({
-    observacao_aula: [],
-    registro_apoio_presencial: [],
-  });
-  
-  // Selected data for display
-  const [selectedProfessor, setSelectedProfessor] = useState<Professor | null>(null);
-  const [selectedEscola, setSelectedEscola] = useState<Escola | null>(null);
+  const { roleTier } = useAuth();
+  const { data, isLoading, isError, refetch } = useEvolucaoProfessor();
+  const [programa, setPrograma] = usePersistedState<string>('evolucao-professor:programa', TODOS);
+  const [escolaId, setEscolaId] = usePersistedState<string>('evolucao-professor:escola', TODOS);
+  const [professorChave, setProfessorChave] = usePersistedState<string>('evolucao-professor:professor', '');
+  const [dataInicio, setDataInicio] = usePersistedState<string>('evolucao-professor:de', '');
+  const [dataFim, setDataFim] = usePersistedState<string>('evolucao-professor:ate', '');
+  const [fonteFiltro, setFonteFiltro] = usePersistedState<string>('evolucao-professor:fonte', TODOS);
+  const [abertos, setAbertos] = useState<Set<string>>(new Set());
+  const [exportando, setExportando] = useState(false);
+  const pdfRef = useRef<HTMLDivElement>(null);
 
-  const instrumentMetaByType = useMemo(() => {
-    return EVOLUCAO_FORM_TYPES.reduce((acc, formType) => {
-      const fields = instrumentFieldsByType[formType];
-      const ratingFields = fields.filter(f => RATING_FIELD_TYPES.includes(f.field_type)).sort((a, b) => a.sort_order - b.sort_order);
-      const dimensoesKeys = ratingFields.map(f => f.field_key);
-      const requiredKeys = new Set(ratingFields.filter(f => f.is_required).map(f => f.field_key));
-      const dimensoesLabels: Record<string, string> = {};
-      ratingFields.forEach(f => { dimensoesLabels[f.field_key] = f.label; });
-      acc[formType] = { fields, ratingFields, dimensoesKeys, requiredKeys, dimensoesLabels };
-      return acc;
-    }, {} as Record<EvolucaoFormType, { fields: InstrumentField[]; ratingFields: InstrumentField[]; dimensoesKeys: string[]; requiredKeys: Set<string>; dimensoesLabels: Record<string, string> }>);
-  }, [instrumentFieldsByType]);
+  const eventos = useMemo(() => data?.eventos ?? [], [data]);
+  const fontes = useMemo(() => data?.fontes ?? [], [data]);
+  const fonteMap = useMemo(() => new Map<FonteKey, Fonte>(fontes.map((f) => [f.key, f])), [fontes]);
 
-  // Group colors: H, S%, L% base (lightness will be varied for individual items)
-  const GROUP_COLORS: Record<string, string> = {
-    'Conhecimento pedagógico do conteúdo': '217, 80%, 55%',
-    'Prática de ensino': '38, 92%, 50%',
-    'Engajamento e verificação': '142, 65%, 45%',
-    'Clima e gestão do tempo': '280, 60%, 55%',
-  };
-  const DEFAULT_GROUP_COLOR = '200, 60%, 50%';
-
-  const dimensionGroupsByType = useMemo(() => EVOLUCAO_FORM_TYPES.reduce((acc, formType) => {
-    const groupMap = new Map<string, string[]>();
-    instrumentMetaByType[formType].ratingFields.forEach(f => {
-      const dim = f.dimension || 'Outros';
-      if (!groupMap.has(dim)) groupMap.set(dim, []);
-      groupMap.get(dim)!.push(f.field_key);
-    });
-    acc[formType] = Array.from(groupMap.entries()).map(([name, keys]) => ({
-      name,
-      keys,
-      color: GROUP_COLORS[name] || DEFAULT_GROUP_COLOR,
-    }));
-    return acc;
-  }, {} as Record<EvolucaoFormType, DimensionGroup[]>), [instrumentMetaByType]);
-
-  const textFieldLabelsByType = useMemo(() => EVOLUCAO_FORM_TYPES.reduce((acc, formType) => {
-    const labels: Record<string, string> = {};
-    instrumentMetaByType[formType].fields
-      .filter(f => !RATING_FIELD_TYPES.includes(f.field_type) && !['number', 'select_one'].includes(f.field_type))
-      .forEach(f => { labels[f.field_key] = f.label; });
-    acc[formType] = labels;
-    return acc;
-  }, {} as Record<EvolucaoFormType, Record<string, string>>), [instrumentMetaByType]);
-
-  const scaleMaxByType = useMemo(() => EVOLUCAO_FORM_TYPES.reduce((acc, formType) => {
-    const ratingFields = instrumentMetaByType[formType].ratingFields;
-    acc[formType] = ratingFields.length === 0 ? 4 : Math.max(...ratingFields.map(f => f.scale_max ?? 4));
-    return acc;
-  }, {} as Record<EvolucaoFormType, number>), [instrumentMetaByType]);
-
-  const filteredAvaliacoesByType = useMemo(() => EVOLUCAO_FORM_TYPES.reduce((acc, formType) => {
-    acc[formType] = avaliacoesByType[formType].filter(avaliacao => {
-      const date = new Date(avaliacao.data);
-      const year = date.getFullYear();
-      const month = date.getMonth() + 1;
-      if (String(year) !== selectedYear) return false;
-      if (selectedMonth !== '0' && month !== parseInt(selectedMonth)) return false;
-      return true;
-    });
-    return acc;
-  }, {} as Record<EvolucaoFormType, DynamicAvaliacao[]>), [avaliacoesByType, selectedYear, selectedMonth]);
-
-  const hasFilteredAvaliacoes = EVOLUCAO_FORM_TYPES.some(formType => filteredAvaliacoesByType[formType].length > 0);
-
-  // Fetch escolas + instrument fields on mount
-  useEffect(() => {
-    const fetchInitial = async () => {
-      setIsLoading(true);
-      try {
-        const [escolasRes, fieldsRes] = await Promise.all([
-          supabase.from('escolas').select('id, nome').eq('ativa', true).order('nome'),
-          (supabase as any).from('instrument_fields').select('*').in('form_type', EVOLUCAO_FORM_TYPES as unknown as string[]).order('sort_order', { ascending: true }),
-        ]);
-        setEscolas(escolasRes.data || []);
-        const fields = (fieldsRes.data || []) as InstrumentField[];
-        setInstrumentFieldsByType({
-          observacao_aula: fields.filter(f => f.form_type === 'observacao_aula'),
-          registro_apoio_presencial: fields.filter(f => f.form_type === 'registro_apoio_presencial'),
-        });
-      } catch (error) {
-        console.error('Error fetching initial data:', error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    fetchInitial();
-  }, []);
-
-  // Fetch professores when escola is selected
-  useEffect(() => {
-    const fetchProfessores = async () => {
-      if (!selectedEscolaId) {
-        setProfessores([]);
-        setSelectedProfessorId('');
-        return;
-      }
-      
-      try {
-        const { data: professoresData } = await supabase
-          .from('professores')
-          .select('id, nome, componente, ano_serie, segmento')
-          .eq('escola_id', selectedEscolaId)
-          .eq('ativo', true)
-          .order('nome');
-        setProfessores(professoresData || []);
-        
-        const escola = escolas.find(e => e.id === selectedEscolaId);
-        setSelectedEscola(escola || null);
-      } catch (error) {
-        console.error('Error fetching professores:', error);
-      }
-      
-      setSelectedProfessorId('');
-      setAvaliacoesByType({ observacao_aula: [], registro_apoio_presencial: [] });
-    };
-    
-    fetchProfessores();
-  }, [selectedEscolaId, escolas]);
-
-  // Fetch instrument_responses when professor is selected
-  useEffect(() => {
-    const fetchAvaliacoes = async () => {
-      if (!selectedEscolaId || !selectedProfessorId) {
-        setAvaliacoesByType({ observacao_aula: [], registro_apoio_presencial: [] });
-        setSelectedProfessor(null);
-        return;
-      }
-      
-      try {
-        const { data: responsesData, error } = await (supabase as any)
-          .from('instrument_responses')
-          .select('id, responses, registro_acao_id, form_type')
-          .eq('escola_id', selectedEscolaId)
-          .eq('professor_id', selectedProfessorId)
-          .in('form_type', EVOLUCAO_FORM_TYPES as unknown as string[]);
-        
-        if (error) throw error;
-        
-        if (responsesData && responsesData.length > 0) {
-          const registroIds = responsesData.map((r: any) => r.registro_acao_id);
-          const { data: registrosData } = await supabase
-            .from('registros_acao')
-            .select('id, data')
-            .in('id', registroIds);
-          
-          const registrosMap = new Map(registrosData?.map(r => [r.id, r]) || []);
-          
-          const nextAvaliacoesByType: Record<EvolucaoFormType, DynamicAvaliacao[]> = {
-            observacao_aula: [],
-            registro_apoio_presencial: [],
-          };
-
-          responsesData.forEach((r: any) => {
-            const formType = r.form_type as EvolucaoFormType;
-            if (!EVOLUCAO_FORM_TYPES.includes(formType)) return;
-            const registro = registrosMap.get(r.registro_acao_id);
-            const responses = r.responses as Record<string, any> || {};
-            const ratingKeySet = new Set(instrumentMetaByType[formType].ratingFields.map(f => f.field_key));
-            const ratings: Record<string, number> = {};
-            const textFields: Record<string, string> = {};
-
-            for (const [key, value] of Object.entries(responses)) {
-              if (ratingKeySet.has(key) && typeof value === 'number') {
-                ratings[key] = value;
-              } else if (typeof value === 'string') {
-                textFields[key] = value;
-              }
-            }
-
-            if (registro?.data && Object.keys(ratings).length > 0) {
-              nextAvaliacoesByType[formType].push({
-                id: r.id,
-                data: registro.data,
-                tipo: formType,
-                tipoLabel: EVOLUCAO_CONFIGS[formType].title,
-                ratings,
-                textFields,
-              });
-            }
-          });
-
-          EVOLUCAO_FORM_TYPES.forEach(formType => {
-            nextAvaliacoesByType[formType].sort((a, b) => new Date(a.data).getTime() - new Date(b.data).getTime());
-          });
-          setAvaliacoesByType(nextAvaliacoesByType);
-
-          /* const dynamicAvaliacoes: DynamicAvaliacao[] = responsesData
-            .map((r: any) => {
-              const registro = registrosMap.get(r.registro_acao_id);
-              const responses = r.responses as Record<string, any> || {};
-              
-              // Separate rating vs text fields
-              const ratings: Record<string, number> = {};
-              const textFields: Record<string, string> = {};
-              
-              const ratingKeySet = new Set(ratingFields.map(f => f.field_key));
-              
-              for (const [key, value] of Object.entries(responses)) {
-                if (ratingKeySet.has(key) && typeof value === 'number') {
-                  ratings[key] = value;
-                } else if (typeof value === 'string') {
-                  textFields[key] = value;
-                }
-              }
-              
-              return {
-                id: r.id,
-                data: registro?.data || '',
-                ratings,
-                textFields,
-              };
-            })
-            .filter((a: DynamicAvaliacao) => a.data && Object.keys(a.ratings).length > 0)
-            .sort((a: DynamicAvaliacao, b: DynamicAvaliacao) => new Date(a.data).getTime() - new Date(b.data).getTime());
-          */
-        } else {
-          setAvaliacoesByType({ observacao_aula: [], registro_apoio_presencial: [] });
-        }
-        
-        const professor = professores.find(p => p.id === selectedProfessorId);
-        setSelectedProfessor(professor || null);
-      } catch (error) {
-        console.error('Error fetching avaliacoes:', error);
-        toast.error('Erro ao carregar avaliações');
-      }
-    };
-    
-    fetchAvaliacoes();
-  }, [selectedEscolaId, selectedProfessorId, professores, instrumentMetaByType]);
-
-  const handleExportPdf = async () => {
-    if (!selectedProfessor || !hasFilteredAvaliacoes) {
-      toast.error('Selecione um professor com avaliações para exportar');
-      return;
-    }
-    
-    setIsExportingPdf(true);
-    toast.info('Gerando PDF...');
-    
-    try {
-      const sections = EVOLUCAO_FORM_TYPES.flatMap((formType) => {
-        const avaliacoes = filteredAvaliacoesByType[formType];
-        if (avaliacoes.length === 0) return [];
-        const config = EVOLUCAO_CONFIGS[formType];
-        const pdfProps: EvolucaoPdfContentProps = {
-          professor: selectedProfessor,
-          escola: selectedEscola,
-          avaliacoes,
-          dimensoesLabels: instrumentMetaByType[formType].dimensoesLabels,
-          dimensoesKeys: instrumentMetaByType[formType].dimensoesKeys,
-          componenteLabels,
-          segmentoLabels,
-          textFieldLabels: textFieldLabelsByType[formType],
-          scaleMax: scaleMaxByType[formType],
-          sectionTitle: config.title,
-          itemLabel: config.itemLabel,
-          includeZeroValues: config.includeZeroValues,
-        };
-        return [
-          { Component: EvolucaoPdfSection1, props: pdfProps },
-          { Component: EvolucaoPdfSection2, props: pdfProps },
-          { Component: EvolucaoPdfSection3, props: { ...pdfProps, sectionTitle: config.observationsTitle } },
-        ];
+  const porPrograma = useMemo(
+    () => (programa === TODOS ? eventos : eventos.filter((e) => e.programas.includes(programa))),
+    [eventos, programa],
+  );
+  const programas = useMemo(
+    () => Array.from(new Set(eventos.flatMap((e) => e.programas))).sort((a, b) => ptSort(PROGRAMA_LABELS[a] || a, PROGRAMA_LABELS[b] || b)),
+    [eventos],
+  );
+  const escolas = useMemo(() => {
+    const m = new Map<string, string>();
+    porPrograma.forEach((e) => e.escolaId && m.set(e.escolaId, e.escolaNome));
+    return Array.from(m, ([id, nome]) => ({ id, nome })).sort((a, b) => ptSort(a.nome, b.nome));
+  }, [porPrograma]);
+  const professores = useMemo(() => {
+    const m = new Map<string, { chave: string; nome: string; escolaId: string | null; escolaNome: string; total: number }>();
+    porPrograma
+      .filter((e) => escolaId === TODOS || e.escolaId === escolaId)
+      .forEach((e) => {
+        const p = m.get(e.professorChave);
+        if (p) p.total += 1;
+        else m.set(e.professorChave, { chave: e.professorChave, nome: e.professorNome, escolaId: e.escolaId, escolaNome: e.escolaNome, total: 1 });
       });
+    return Array.from(m.values()).sort((a, b) => ptSort(a.nome, b.nome) || ptSort(a.escolaNome, b.escolaNome));
+  }, [porPrograma, escolaId]);
 
-      const a4Width = 210;
-      const a4Height = 297;
-      const margin = 8;
-      const headerHeight = 20;
-      const contentWidth = a4Width - (margin * 2);
-      const contentStartY = headerHeight + 4;
-      const availableHeight = a4Height - contentStartY - margin;
+  const professor = professores.find((p) => p.chave === professorChave) || null;
 
-      // Pre-load logo
-      let logoImg: HTMLImageElement | null = null;
-      let bussolaImg: HTMLImageElement | null = null;
-      try {
-        logoImg = new Image();
-        logoImg.crossOrigin = 'anonymous';
-        const logoModule = await import('@/assets/pe-logo-branco-horizontal.png');
-        logoImg.src = logoModule.default;
-        await new Promise((resolve, reject) => {
-          logoImg!.onload = resolve;
-          logoImg!.onerror = reject;
-          setTimeout(reject, 3000);
-        });
-      } catch { logoImg = null; }
-      try {
-        bussolaImg = new Image();
-        bussolaImg.crossOrigin = 'anonymous';
-        const bussolaModule = await import('@/assets/logo-bussola-branco.png');
-        bussolaImg.src = bussolaModule.default;
-        await new Promise((resolve, reject) => {
-          bussolaImg!.onload = resolve;
-          bussolaImg!.onerror = reject;
-          setTimeout(reject, 3000);
-        });
-      } catch { bussolaImg = null; }
+  const doProfessor = useMemo(
+    () =>
+      professor
+        ? porPrograma.filter(
+            (e) => e.professorChave === professor.chave && (!dataInicio || e.data >= dataInicio) && (!dataFim || e.data <= dataFim),
+          )
+        : [],
+    [porPrograma, professor, dataInicio, dataFim],
+  );
 
-      const periodLabel = selectedMonth !== '0' 
-        ? `${monthOptions.find(m => m.value === selectedMonth)?.label}/${selectedYear}`
-        : selectedYear;
+  const mediaDe = (e: EvolucaoEvento) => mediaNotas(e.notas, fonteMap.get(e.fonte)?.scaleMin ?? 1);
 
+  const resumoPorFonte = useMemo(
+    () =>
+      fontes
+        .map((fonte) => {
+          const evs = doProfessor.filter((e) => e.fonte === fonte.key);
+          const medias = evs.map((e) => mediaNotas(e.notas, fonte.scaleMin));
+          const primeira = medias[0] ?? null;
+          const ultima = medias[medias.length - 1] ?? null;
+          return { fonte, evs, primeira, ultima, t: evs.length >= 2 ? tendencia(primeira, ultima) : null };
+        })
+        .filter((r) => r.evs.length > 0),
+    [fontes, doProfessor],
+  );
+
+  const linhaDoTempo = useMemo(
+    () => [...doProfessor].filter((e) => fonteFiltro === TODOS || e.fonte === fonteFiltro).reverse(),
+    [doProfessor, fonteFiltro],
+  );
+
+  const parecidos = useMemo(
+    () => (professor ? nomesParecidos(professor, professores) : []),
+    [professor, professores],
+  );
+
+  if (!['admin', 'manager', 'operational'].includes(roleTier)) return <Navigate to="/unauthorized" replace />;
+
+  const toggle = (id: string) =>
+    setAbertos((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const nomeArquivo = () => `evolucao_professor_${(professor?.nome || '').replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}`;
+
+  const exportarExcel = () => {
+    if (!professor || doProfessor.length === 0) return;
+    const colunas = resumoPorFonte.flatMap(({ fonte, evs }) =>
+      fonte.criterios.filter((c) => evs.some((e) => e.notas[c.key] !== undefined)).map((c) => ({ fonte, c })),
+    );
+    const rows = doProfessor.map((e) => {
+      const fonte = fonteMap.get(e.fonte)!;
+      const row: Record<string, string | number> = {
+        Data: fmtData(e.data),
+        Formulário: fonte.label,
+        Escala: `${fonte.scaleMin} a ${fonte.scaleMax}`,
+        Professor: e.professorNome,
+        Escola: e.escolaNome,
+        'Quem acompanhou': e.autorNome,
+        'Média da ação': mediaDe(e) === null ? '' : Number(mediaDe(e)!.toFixed(2)),
+      };
+      colunas.forEach(({ fonte: f, c }) => {
+        row[`[${f.label}] ${c.label}`] = f.key === e.fonte && e.notas[c.key] !== undefined ? e.notas[c.key] : '';
+      });
+      return row;
+    });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Evolução');
+    XLSX.writeFile(wb, `${nomeArquivo()}.xlsx`);
+  };
+
+  const carregarLogo = async (loader: () => Promise<{ default: string }>) => {
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = (await loader()).default;
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        setTimeout(reject, 3000);
+      });
+      return img;
+    } catch {
+      return null;
+    }
+  };
+
+  const exportarPdf = async () => {
+    if (!professor || !pdfRef.current) return;
+    setExportando(true);
+    try {
+      const [logo, bussola] = await Promise.all([
+        carregarLogo(() => import('@/assets/pe-logo-branco-horizontal.png')),
+        carregarLogo(() => import('@/assets/logo-bussola-branco.png')),
+      ]);
+      const W = 210, H = 297, margin = 8, headerH = 20;
+      const contentW = W - margin * 2;
+      const startY = headerH + 4;
+      const availH = H - startY - margin;
       const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const periodo = dataInicio || dataFim ? `${dataInicio ? fmtData(dataInicio) : 'início'} a ${dataFim ? fmtData(dataFim) : 'hoje'}` : 'Todo o período';
 
-      const addHeader = (isFirst: boolean) => {
-        pdf.setFillColor(26, 58, 92); // #1a3a5c
-        pdf.rect(0, 0, a4Width, headerHeight, 'F');
-        
-        if (logoImg) {
-          const originalRatio = logoImg.naturalWidth / logoImg.naturalHeight;
-          const logoH = 8;
-          const logoW = logoH * originalRatio;
-          pdf.addImage(logoImg, 'PNG', margin, (headerHeight - logoH) / 2, logoW, logoH);
+      const header = () => {
+        pdf.setFillColor(26, 58, 92);
+        pdf.rect(0, 0, W, headerH, 'F');
+        let x = margin;
+        for (const img of [logo, bussola]) {
+          if (!img) continue;
+          const w = 8 * (img.naturalWidth / img.naturalHeight);
+          pdf.addImage(img, 'PNG', x, (headerH - 8) / 2, w, 8);
+          x += w + 3;
         }
-        
-        let logosEndX = margin;
-        if (logoImg) {
-          logosEndX += 8 * (logoImg.naturalWidth / logoImg.naturalHeight);
-        }
-        if (bussolaImg) {
-          const bRatio = bussolaImg.naturalWidth / bussolaImg.naturalHeight;
-          const bH = 8;
-          const bW = bH * bRatio;
-          pdf.addImage(bussolaImg, 'PNG', logosEndX + 3, (headerHeight - bH) / 2, bW, bH);
-          logosEndX += 3 + bW;
-        }
-
         pdf.setTextColor(255, 255, 255);
         pdf.setFontSize(9);
         pdf.setFont('helvetica', 'bold');
-        const titleX = logosEndX + 4;
-        pdf.text('Evolução do Professor', titleX, 8);
-        
+        pdf.text('Evolução do Professor', x + 1, 8);
         pdf.setFontSize(7);
         pdf.setFont('helvetica', 'normal');
-        pdf.text(`${selectedProfessor!.nome} | ${selectedEscola?.nome || ''} | ${periodLabel}`, titleX, 13);
-        
-        const dateStr = new Date().toLocaleDateString('pt-BR');
-        pdf.text(`Gerado em ${dateStr}`, a4Width - margin - pdf.getTextWidth(`Gerado em ${dateStr}`), 13);
+        pdf.text(`${professor.nome} | ${professor.escolaNome} | ${periodo}`, x + 1, 13);
+        const gerado = `Gerado em ${new Date().toLocaleDateString('pt-BR')}`;
+        pdf.text(gerado, W - margin - pdf.getTextWidth(gerado), 13);
       };
 
-      let isFirstPage = true;
-
-      for (const { Component, props } of sections) {
-        // Create offscreen container
-        const container = document.createElement('div');
-        container.style.position = 'absolute';
-        container.style.left = '-9999px';
-        container.style.top = '0';
-        container.style.width = '1000px';
-        container.style.backgroundColor = '#ffffff';
-        document.body.appendChild(container);
-
-        const root = createRoot(container);
-        root.render(<Component {...props} />);
-        await new Promise(resolve => setTimeout(resolve, 200));
-
-        // Check if section rendered anything
-        if (container.offsetHeight < 10) {
-          root.unmount();
-          document.body.removeChild(container);
-          continue;
-        }
-
-        const canvas = await html2canvas(container, {
-          scale: 1.5, // Lower scale for smaller file size
-          useCORS: true,
-          logging: false,
-          backgroundColor: '#ffffff',
-          width: 1000,
-          windowWidth: 1000,
-        });
-
-        root.unmount();
-        document.body.removeChild(container);
-
-        const imgWidth = canvas.width;
-        const imgHeight = canvas.height;
-        const scaleFactor = contentWidth / (imgWidth / 1.5);
-        const sourceSliceHeight = (availableHeight / scaleFactor) * 1.5;
-
-        let sourceY = 0;
-        while (sourceY < imgHeight) {
-          if (!isFirstPage) {
-            pdf.addPage();
-          }
-          addHeader(isFirstPage);
-          isFirstPage = false;
-
-          const sliceCanvas = document.createElement('canvas');
-          const ctx = sliceCanvas.getContext('2d');
-          const actualSliceHeight = Math.min(sourceSliceHeight, imgHeight - sourceY);
-          sliceCanvas.width = imgWidth;
-          sliceCanvas.height = actualSliceHeight;
-          
-          if (ctx) {
-            ctx.drawImage(canvas, 0, sourceY, imgWidth, actualSliceHeight, 0, 0, imgWidth, actualSliceHeight);
-            const sliceImgData = sliceCanvas.toDataURL('image/jpeg', 0.85);
-            const sliceScaledHeight = (actualSliceHeight / 1.5) * scaleFactor;
-            pdf.addImage(sliceImgData, 'JPEG', margin, contentStartY, contentWidth, sliceScaledHeight);
-          }
-          
-          sourceY += sourceSliceHeight;
+      const sections = Array.from(pdfRef.current.querySelectorAll<HTMLElement>('[data-pdf-section]'));
+      let first = true;
+      let y = startY;
+      for (const el of sections) {
+        const canvas = await html2canvas(el, { scale: 1.5, useCORS: true, logging: false, backgroundColor: '#ffffff' });
+        const mmPerPx = contentW / canvas.width;
+        const fullH = canvas.height * mmPerPx;
+        if (first) { header(); first = false; }
+        else if (y + Math.min(fullH, availH) > H - margin) { pdf.addPage(); header(); y = startY; }
+        let srcY = 0;
+        while (srcY < canvas.height) {
+          const roomPx = (H - margin - y) / mmPerPx;
+          const slicePx = Math.min(roomPx, canvas.height - srcY);
+          const slice = document.createElement('canvas');
+          slice.width = canvas.width;
+          slice.height = slicePx;
+          slice.getContext('2d')?.drawImage(canvas, 0, srcY, canvas.width, slicePx, 0, 0, canvas.width, slicePx);
+          pdf.addImage(slice.toDataURL('image/jpeg', 0.85), 'JPEG', margin, y, contentW, slicePx * mmPerPx);
+          srcY += slicePx;
+          y += slicePx * mmPerPx + 4;
+          if (srcY < canvas.height) { pdf.addPage(); header(); y = startY; }
         }
       }
-      
-      pdf.save(`evolucao_professor_${selectedProfessor.nome.replace(/\s+/g, '_')}_${new Date().toISOString().split('T')[0]}.pdf`);
+      pdf.save(`${nomeArquivo()}.pdf`);
       toast.success('PDF exportado com sucesso!');
     } catch (error) {
       console.error('Erro ao gerar PDF:', error);
       toast.error('Erro ao gerar PDF. Tente novamente.');
     } finally {
-      setIsExportingPdf(false);
+      setExportando(false);
     }
   };
 
@@ -561,209 +254,261 @@ export default function EvolucaoProfessorPage() {
     );
   }
 
+  if (isError) {
+    return (
+      <Card className="border-dashed">
+        <CardContent className="flex flex-col items-center justify-center py-16 text-center gap-3">
+          <AlertTriangle className="w-10 h-10 text-warning" />
+          <p className="text-sm text-muted-foreground">Não foi possível carregar os acompanhamentos.</p>
+          <Button variant="outline" size="sm" onClick={() => refetch()}>Tentar novamente</Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
   return (
-    <div className="space-y-6">
-      {/* Header with filters */}
+    <div className="space-y-6 min-w-0">
       <div className="flex flex-col lg:flex-row lg:items-end gap-4 justify-between" data-tour="evo-header">
-        <div className="flex flex-col sm:flex-row gap-4 flex-wrap" data-tour="evo-filters">
-          {/* Entidade Filter */}
-          <div className="space-y-2 min-w-[200px]">
-            <label className="text-sm font-medium text-muted-foreground">Entidade</label>
-            <Select value={selectedEscolaId} onValueChange={setSelectedEscolaId}>
-              <SelectTrigger>
-                <SelectValue placeholder="Selecione a entidade" />
-              </SelectTrigger>
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3 flex-1 min-w-0" data-tour="evo-filters">
+          <div className="space-y-1 min-w-0">
+            <label className="text-sm font-medium text-muted-foreground">Programa</label>
+            <Select value={programa} onValueChange={(v) => { setPrograma(v); setEscolaId(TODOS); setProfessorChave(''); }}>
+              <SelectTrigger aria-label="Programa"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {escolas.map(escola => (
-                  <SelectItem key={escola.id} value={escola.id}>{escola.nome}</SelectItem>
-                ))}
+                <SelectItem value={TODOS}>Todos os programas</SelectItem>
+                {programas.map((p) => <SelectItem key={p} value={p}>{PROGRAMA_LABELS[p] || p}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
-          
-          {/* Professor Filter */}
-          <div className="space-y-2 min-w-[200px]">
+          <div className="space-y-1 min-w-0">
+            <label className="text-sm font-medium text-muted-foreground">Escola</label>
+            <Select value={escolaId} onValueChange={(v) => { setEscolaId(v); setProfessorChave(''); }}>
+              <SelectTrigger aria-label="Escola"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={TODOS}>Todas as escolas</SelectItem>
+                {escolas.map((e) => <SelectItem key={e.id} value={e.id}>{e.nome}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1 min-w-0">
             <label className="text-sm font-medium text-muted-foreground">Professor</label>
-            <Select 
-              value={selectedProfessorId} 
-              onValueChange={setSelectedProfessorId}
-              disabled={!selectedEscolaId || professores.length === 0}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder={!selectedEscolaId ? "Selecione a entidade primeiro" : "Selecione o professor"} />
+            <Select value={professor ? professorChave : ''} onValueChange={setProfessorChave} disabled={professores.length === 0}>
+              <SelectTrigger aria-label="Professor">
+                <SelectValue placeholder={professores.length ? 'Selecione o professor' : 'Nenhum professor com notas'} />
               </SelectTrigger>
               <SelectContent>
-                {professores.map(professor => (
-                  <SelectItem key={professor.id} value={professor.id}>
-                    {professor.nome}
+                {professores.map((p) => (
+                  <SelectItem key={p.chave} value={p.chave}>
+                    {p.nome}{escolaId === TODOS ? ` — ${p.escolaNome}` : ''} ({p.total})
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </div>
-          
-          {/* Year Filter */}
-          <div className="space-y-2 min-w-[120px]">
-            <label className="text-sm font-medium text-muted-foreground flex items-center gap-1">
-              <Calendar className="w-3 h-3" />
-              Ano
-            </label>
-            <Select value={selectedYear} onValueChange={setSelectedYear}>
-              <SelectTrigger>
-                <SelectValue placeholder="Ano" />
-              </SelectTrigger>
-              <SelectContent>
-                {yearOptions.map(year => (
-                  <SelectItem key={year} value={String(year)}>{year}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <div className="space-y-1">
+            <label htmlFor="evo-de" className="text-sm font-medium text-muted-foreground">De</label>
+            <Input id="evo-de" type="date" value={dataInicio} onChange={(e) => setDataInicio(e.target.value)} />
           </div>
-          
-          {/* Month Filter */}
-          <div className="space-y-2 min-w-[150px]">
-            <label className="text-sm font-medium text-muted-foreground">Mês</label>
-            <Select value={selectedMonth} onValueChange={setSelectedMonth}>
-              <SelectTrigger>
-                <SelectValue placeholder="Mês" />
-              </SelectTrigger>
-              <SelectContent>
-                {monthOptions.map(month => (
-                  <SelectItem key={month.value} value={month.value}>{month.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <div className="space-y-1">
+            <label htmlFor="evo-ate" className="text-sm font-medium text-muted-foreground">Até</label>
+            <Input id="evo-ate" type="date" value={dataFim} onChange={(e) => setDataFim(e.target.value)} />
           </div>
         </div>
-        
-        {/* Export Button */}
-        <Button
-          onClick={handleExportPdf}
-          disabled={isExportingPdf || !selectedProfessor || !hasFilteredAvaliacoes}
-          className="flex items-center gap-2"
-          data-tour="evo-export-btn"
-        >
-          {isExportingPdf ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <Download className="w-4 h-4" />
-          )}
-          Exportar PDF
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={exportarExcel} disabled={!professor || doProfessor.length === 0} className="gap-2">
+            <FileSpreadsheet className="w-4 h-4" /> Excel
+          </Button>
+          <Button onClick={exportarPdf} disabled={exportando || !professor || doProfessor.length === 0} className="gap-2" data-tour="evo-export-btn">
+            {exportando ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />} Exportar PDF
+          </Button>
+        </div>
       </div>
 
-      {/* Content Area */}
-      {!selectedProfessorId ? (
+      {!professor ? (
         <Card className="border-dashed">
           <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-            <Eye className="w-12 h-12 text-muted-foreground/50 mb-4" />
-            <h3 className="text-lg font-medium text-muted-foreground mb-2">
-              Selecione Entidade e Professor
-            </h3>
+            <UserSearch className="w-12 h-12 text-muted-foreground/50 mb-4" />
+            <h3 className="text-lg font-medium text-muted-foreground mb-2">Selecione um professor</h3>
             <p className="text-sm text-muted-foreground/70 max-w-md">
-              Utilize os filtros acima para visualizar o histórico de evolução do professor nas observações de aula.
+              A lista traz os professores identificados em ações com notas: Apoio Presencial, Visita Técnica — Microciclos,
+              Acompanhamento Professor Tutor e Observações de Aula. O número ao lado do nome é a quantidade de ações.
             </p>
           </CardContent>
         </Card>
-      ) : !hasFilteredAvaliacoes ? (
+      ) : doProfessor.length === 0 ? (
         <Card className="border-dashed">
           <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-            <MessageSquare className="w-12 h-12 text-muted-foreground/50 mb-4" />
-            <h3 className="text-lg font-medium text-muted-foreground mb-2">
-              Sem dados para os filtros selecionados
-            </h3>
-            <p className="text-sm text-muted-foreground/70 max-w-md">
-              Não foram encontrados dados de Observação de Aula ou Apoio Presencial para este professor no período selecionado ({selectedMonth !== '0' ? monthOptions.find(m => m.value === selectedMonth)?.label + '/' : ''}{selectedYear}).
-            </p>
+            <h3 className="text-lg font-medium text-muted-foreground mb-2">Sem ações no período</h3>
+            <p className="text-sm text-muted-foreground/70 max-w-md">Ajuste as datas para ver os acompanhamentos de {professor.nome}.</p>
           </CardContent>
         </Card>
       ) : (
-        <>
-          {/* Professor Summary Card */}
-          <Card>
+        <div ref={pdfRef} className="space-y-6">
+          {/* Resumo */}
+          <Card data-pdf-section>
             <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2 text-xl">
-                <Eye className="w-5 h-5 text-warning" />
-                Evolução do Professor
-              </CardTitle>
+              <CardTitle className="text-xl break-words">{professor.nome}</CardTitle>
+              <p className="text-sm text-muted-foreground">{professor.escolaNome}</p>
             </CardHeader>
-            <CardContent>
-              <div className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
-                <div>
-                  <span className="text-muted-foreground">Professor:</span>{' '}
-                  <span className="font-medium">{selectedProfessor?.nome}</span>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="rounded-lg border p-3">
+                  <div className="text-xs text-muted-foreground">Acompanhamentos no período</div>
+                  <div className="text-2xl font-bold">{doProfessor.length}</div>
                 </div>
-                <div>
-                  <span className="text-muted-foreground">Entidade:</span>{' '}
-                  <span className="font-medium">{selectedEscola?.nome}</span>
+                <div className="rounded-lg border p-3">
+                  <div className="text-xs text-muted-foreground">Primeiro</div>
+                  <div className="text-2xl font-bold">{fmtData(doProfessor[0].data)}</div>
                 </div>
-                {selectedProfessor?.segmento && (
-                  <div>
-                    <span className="text-muted-foreground">Segmento:</span>{' '}
-                    <span className="font-medium">{segmentoLabels[selectedProfessor.segmento] || selectedProfessor.segmento}</span>
-                  </div>
-                )}
-                {selectedProfessor?.componente && (
-                  <div>
-                    <span className="text-muted-foreground">Componente:</span>{' '}
-                    <span className="font-medium">{componenteLabels[selectedProfessor.componente] || selectedProfessor.componente}</span>
-                  </div>
-                )}
-                {selectedProfessor?.ano_serie && (
-                  <div>
-                    <span className="text-muted-foreground">Ano/Série:</span>{' '}
-                    <span className="font-medium">{selectedProfessor.ano_serie}</span>
-                  </div>
-                )}
+                <div className="rounded-lg border p-3">
+                  <div className="text-xs text-muted-foreground">Último</div>
+                  <div className="text-2xl font-bold">{fmtData(doProfessor[doProfessor.length - 1].data)}</div>
+                </div>
               </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {resumoPorFonte.map(({ fonte, evs, primeira, ultima, t }) => (
+                  <div key={fonte.key} className="rounded-lg border p-3 space-y-2" data-testid={`resumo-${fonte.key}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="font-medium break-words min-w-0">{fonte.label}</div>
+                      <Badge variant="secondary" className="shrink-0">{evs.length} {evs.length === 1 ? 'ação' : 'ações'}</Badge>
+                    </div>
+                    <div className="flex items-center gap-4 text-sm flex-wrap">
+                      <span><span className="text-muted-foreground">Primeira:</span> <strong>{fmtNota(primeira)}</strong></span>
+                      <span><span className="text-muted-foreground">Última:</span> <strong>{fmtNota(ultima)}</strong></span>
+                      <TendenciaBadge t={t} />
+                    </div>
+                    <div className="text-xs text-muted-foreground">Escala de {fonte.scaleMin} a {fonte.scaleMax}</div>
+                  </div>
+                ))}
+              </div>
+              {parecidos.length > 0 && (
+                <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
+                  <Info className="w-4 h-4 mt-0.5 shrink-0 text-warning" />
+                  <span className="min-w-0 break-words">
+                    Há nomes parecidos nesta escola que podem ser a mesma pessoa e aparecem separados: <strong>{parecidos.join(', ')}</strong>.
+                  </span>
+                </div>
+              )}
             </CardContent>
           </Card>
 
-          {EVOLUCAO_FORM_TYPES.map((formType) => {
-            const avaliacoes = filteredAvaliacoesByType[formType];
-            if (avaliacoes.length === 0) return null;
-            const config = EVOLUCAO_CONFIGS[formType];
-            const meta = instrumentMetaByType[formType];
+          {/* Linha do tempo */}
+          <Card>
+            <CardHeader className="pb-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <CardTitle className="text-lg">Linha do tempo</CardTitle>
+              <div className="w-full sm:w-72">
+                <Select value={fonteFiltro} onValueChange={setFonteFiltro}>
+                  <SelectTrigger aria-label="Tipo de formulário"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={TODOS}>Todos os formulários</SelectItem>
+                    {[...resumoPorFonte].sort((a, b) => ptSort(a.fonte.label, b.fonte.label)).map(({ fonte }) => (
+                      <SelectItem key={fonte.key} value={fonte.key}>{fonte.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {linhaDoTempo.length === 0 ? (
+                <p className="text-sm text-muted-foreground">Nenhuma ação deste formulário no período.</p>
+              ) : (
+                <ol className="relative border-l border-border ml-2 space-y-4">
+                  {linhaDoTempo.map((e) => {
+                    const fonte = fonteMap.get(e.fonte)!;
+                    const aberto = abertos.has(e.id);
+                    const avaliados = fonte.criterios.filter((c) => e.notas[c.key] !== undefined);
+                    return (
+                      <li key={e.id} className="ml-4" data-testid="evento-linha-do-tempo">
+                        <span className="absolute -left-[5px] mt-2 h-2.5 w-2.5 rounded-full bg-primary" />
+                        <div className="rounded-lg border p-3">
+                          <button type="button" onClick={() => toggle(e.id)} className="w-full flex items-start justify-between gap-3 text-left" aria-expanded={aberto}>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-semibold">{fmtData(e.data)}</span>
+                                <Badge variant="outline">{fonte.label}</Badge>
+                              </div>
+                              <div className="text-xs text-muted-foreground mt-1 break-words">
+                                Acompanhado por {e.autorNome} · {avaliados.length} {avaliados.length === 1 ? 'questão avaliada' : 'questões avaliadas'}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="text-right">
+                                <div className="text-lg font-bold leading-none">{fmtNota(mediaDe(e))}</div>
+                                <div className="text-[10px] text-muted-foreground">de {fonte.scaleMax}</div>
+                              </div>
+                              {aberto ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                            </div>
+                          </button>
+                          {aberto && (
+                            <div className="mt-3 pt-3 border-t space-y-3">
+                              <ul className="space-y-1.5">
+                                {avaliados.map((c) => (
+                                  <li key={c.key} className="flex items-start justify-between gap-3 text-sm">
+                                    <span className="min-w-0 break-words">{c.label}</span>
+                                    <span className="shrink-0 font-semibold">{e.notas[c.key]}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                              {e.textos.map((t, i) => (
+                                <div key={i} className="text-sm">
+                                  <div className="text-xs font-medium text-muted-foreground">{t.label}</div>
+                                  <p className="whitespace-pre-wrap break-words">{t.valor}</p>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Evolução por formulário (cada um na sua escala) */}
+          {resumoPorFonte.map(({ fonte, evs }) => {
+            const criterios = fonte.criterios.filter((c) => evs.some((e) => e.notas[c.key] !== undefined));
+            const labels: Record<string, string> = {};
+            criterios.forEach((c) => { labels[c.key] = c.label; });
+            const keys = criterios.map((c) => c.key);
+            const groups: DimensionGroup[] = Array.from(new Set(criterios.map((c) => c.grupo))).map((name, i) => ({
+              name,
+              keys: criterios.filter((c) => c.grupo === name).map((c) => c.key),
+              color: GROUP_PALETTE[i % GROUP_PALETTE.length],
+            }));
+            // Meio-dia evita que a data volte um dia ao ser exibida no fuso do Brasil.
+            const avaliacoes: DynamicAvaliacao[] = evs.map((e) => ({ id: e.id, data: `${e.data.slice(0, 10)}T12:00:00`, ratings: e.notas, textFields: {} }));
+            const zero = fonte.scaleMin === 0;
             return (
-              <div key={formType} className="space-y-4" data-tour={`evo-${formType}`}>
-                <Card>
-                  <CardHeader className="pb-3">
-                    <CardTitle className="flex items-center gap-2 text-xl">
-                      <Eye className="w-5 h-5 text-warning" />
-                      {config.title}
-                    </CardTitle>
-                  </CardHeader>
-                </Card>
-                <EvolucaoLineChart
-                  avaliacoes={avaliacoes}
-                  dimensoesLabels={meta.dimensoesLabels}
-                  dimensoesKeys={meta.dimensoesKeys}
-                  scaleMax={scaleMaxByType[formType]}
-                  groups={dimensionGroupsByType[formType]}
-                  requiredKeys={meta.requiredKeys}
-                  title={config.chartTitle}
-                  itemLabel={config.itemLabel}
-                  includeZeroValues={config.includeZeroValues}
-                />
-                <EvolucaoMatrix 
-                  avaliacoes={avaliacoes}
-                  dimensoesLabels={meta.dimensoesLabels}
-                  dimensoesKeys={meta.dimensoesKeys}
-                  scaleMax={scaleMaxByType[formType]}
-                  requiredKeys={meta.requiredKeys}
-                  title={config.matrixTitle}
-                  itemLabel={config.itemLabel}
-                  includeZeroValues={config.includeZeroValues}
-                />
-                <EvolucaoObservacoes 
-                  avaliacoes={avaliacoes}
-                  textFieldLabels={textFieldLabelsByType[formType]}
-                  title={config.observationsTitle}
-                />
+              <div key={fonte.key} className="space-y-4" data-tour={`evo-${fonte.key}`}>
+                <div data-pdf-section>
+                  <EvolucaoLineChart
+                    avaliacoes={avaliacoes}
+                    dimensoesLabels={labels}
+                    dimensoesKeys={keys}
+                    scaleMax={fonte.scaleMax}
+                    groups={groups}
+                    title={`${fonte.label} — média por ação (escala ${fonte.scaleMin} a ${fonte.scaleMax})`}
+                    itemLabel={fonte.itemLabel}
+                    includeZeroValues={zero}
+                  />
+                </div>
+                <div data-pdf-section>
+                  <EvolucaoMatrix
+                    avaliacoes={avaliacoes}
+                    dimensoesLabels={labels}
+                    dimensoesKeys={keys}
+                    scaleMax={fonte.scaleMax}
+                    title={`${fonte.label} — questão por data`}
+                    itemLabel={fonte.itemLabel}
+                    includeZeroValues={zero}
+                  />
+                </div>
               </div>
             );
           })}
-        </>
+        </div>
       )}
     </div>
   );

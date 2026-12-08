@@ -77,8 +77,8 @@ export function EvolucaoLineChart({ avaliacoes, dimensoesLabels, dimensoesKeys, 
   const dimensionStats = dimensoesKeys.map((key) => {
     const values = avaliacoes.map(a => a.ratings[key]).filter((v): v is number => v !== undefined && (includeZeroValues || v !== 0));
     const avg = values.length > 0 ? values.reduce((sum, v) => sum + v, 0) / values.length : 0;
-    const allValues = avaliacoes.map(a => a.ratings[key] ?? 0);
-    const validValues = includeZeroValues ? allValues : allValues.filter(v => v > 0);
+    // Sem resposta não é zero: fica fora da variação.
+    const validValues = values;
     const firstValue = validValues[0];
     const lastValue = validValues[validValues.length - 1];
     const delta = (firstValue !== undefined && lastValue !== undefined && avaliacoes.length >= 2) ? lastValue - firstValue : 0;
@@ -89,10 +89,10 @@ export function EvolucaoLineChart({ avaliacoes, dimensoesLabels, dimensoesKeys, 
     const color = group ? getItemColor(group, indexInGroup, totalInGroup) : 'hsl(217, 91%, 60%)';
     const isRequired = requiredKeys.has(key);
     
-    return { key, name: dimensoesLabels[key] || key, avg: Number(avg.toFixed(2)), delta, color, groupName: group?.name || '', isRequired };
+    return { key, name: dimensoesLabels[key] || key, avg: Number(avg.toFixed(2)), count: values.length, delta, color, groupName: group?.name || '', isRequired };
   });
 
-  const nonZeroStats = dimensionStats.filter(d => includeZeroValues || d.avg > 0);
+  const nonZeroStats = dimensionStats.filter(d => d.count > 0);
   const overallAvg = nonZeroStats.length > 0 ? nonZeroStats.reduce((sum, d) => sum + d.avg, 0) / nonZeroStats.length : 0;
 
   return (
@@ -119,7 +119,7 @@ export function EvolucaoLineChart({ avaliacoes, dimensoesLabels, dimensoesKeys, 
               <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
               {groups.map((group) => (
                 <Bar key={group.name} dataKey={group.name} fill={`hsl(${group.color})`} radius={[4, 4, 0, 0]}>
-                  <LabelList dataKey={group.name} position="top" style={{ fontSize: '10px', fill: 'hsl(var(--foreground))' }} formatter={(v: number) => v ? v.toFixed(1) : ''} />
+                  <LabelList dataKey={group.name} position="top" style={{ fontSize: '10px', fill: 'hsl(var(--foreground))' }} formatter={(v: number) => (v === null || v === undefined ? '' : v.toFixed(1))} />
                 </Bar>
               ))}
             </BarChart>
@@ -146,11 +146,11 @@ export function EvolucaoLineChart({ avaliacoes, dimensoesLabels, dimensoesKeys, 
                         <div className="w-3 h-3 rounded-full" style={{ backgroundColor: stat.color }} />
                         {stat.isRequired && <Asterisk className="w-3 h-3 text-primary" />}
                       </div>
-                      <div className="text-xs text-muted-foreground truncate mb-1">
+                      <div className="text-xs text-muted-foreground truncate mb-1" title={stat.name}>
                         {stat.name}
                         {stat.isRequired && <span className="text-primary font-semibold ml-1">*</span>}
                       </div>
-                      <div className="text-lg font-bold" style={{ color: stat.color }}>{stat.avg > 0 ? stat.avg.toFixed(1) : '—'}</div>
+                      <div className="text-lg font-bold" style={{ color: stat.color }}>{stat.count > 0 ? stat.avg.toFixed(1) : '—'}</div>
                       {avaliacoes.length >= 2 && stat.delta !== 0 && (
                         <div className={`text-xs ${stat.delta >= 0 ? 'text-success' : 'text-destructive'}`}>
                           {stat.delta >= 0 ? '↑' : '↓'}{Math.abs(stat.delta).toFixed(1)}
@@ -174,7 +174,7 @@ export function EvolucaoLineChart({ avaliacoes, dimensoesLabels, dimensoesKeys, 
             <div className="text-center p-3 rounded-lg bg-primary/10 border border-primary/30">
               <div className="w-3 h-3 rounded-full mx-auto mb-1 bg-primary" />
               <div className="text-xs text-muted-foreground truncate mb-1">Média Geral</div>
-              <div className="text-lg font-bold text-primary">{overallAvg > 0 ? overallAvg.toFixed(1) : '—'}</div>
+              <div className="text-lg font-bold text-primary">{nonZeroStats.length > 0 ? overallAvg.toFixed(1) : '—'}</div>
               {avaliacoes.length >= 2 && overallTrend !== 0 && (
                 <div className={`text-xs ${overallTrend >= 0 ? 'text-success' : 'text-destructive'}`}>
                   {overallTrend >= 0 ? '↑' : '↓'}{Math.abs(overallTrend).toFixed(1)}

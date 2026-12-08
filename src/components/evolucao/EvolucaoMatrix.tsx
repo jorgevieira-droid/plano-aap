@@ -83,8 +83,14 @@ export function EvolucaoMatrix({ avaliacoes, dimensoesLabels, dimensoesKeys, sca
                       </span>
                     </td>
                     {avaliacoes.map((avaliacao, idx) => {
-                      const value = avaliacao.ratings[dimensao] ?? 0;
-                      const previousValue = idx > 0 ? (avaliacoes[idx - 1].ratings[dimensao] ?? 0) : undefined;
+                      const value = avaliacao.ratings[dimensao];
+                      const previousValue = idx > 0 ? avaliacoes[idx - 1].ratings[dimensao] : undefined;
+                      // Sem resposta: não é zero, não recebe cor nem tendência.
+                      if (value === undefined || value === null) {
+                        return (
+                          <td key={avaliacao.id} className="text-center py-3 px-2 text-muted-foreground">—</td>
+                        );
+                      }
                       
                       return (
                         <td key={avaliacao.id} className="text-center py-3 px-2">
@@ -103,9 +109,9 @@ export function EvolucaoMatrix({ avaliacoes, dimensoesLabels, dimensoesKeys, sca
                     <td className="text-center py-3 px-2 bg-muted/50">
                       <span className={cn(
                         "inline-flex items-center justify-center w-12 h-10 rounded-lg font-bold text-base",
-                        getColorClass(media, scaleMax)
+                        values.length > 0 ? getColorClass(media, scaleMax) : 'text-muted-foreground'
                       )}>
-                        {media.toFixed(1)}
+                        {values.length > 0 ? media.toFixed(1) : '—'}
                       </span>
                     </td>
                   </tr>
@@ -130,11 +136,11 @@ export function EvolucaoMatrix({ avaliacoes, dimensoesLabels, dimensoesKeys, sca
                       <div className="flex items-center justify-center gap-1">
                         <span className={cn(
                           "inline-flex items-center justify-center w-10 h-10 rounded-lg font-bold text-base",
-                          getColorClass(visitaMedia, scaleMax)
+                          visitaVals.length > 0 ? getColorClass(visitaMedia, scaleMax) : 'text-muted-foreground'
                         )}>
-                          {visitaMedia.toFixed(1)}
+                          {visitaVals.length > 0 ? visitaMedia.toFixed(1) : '—'}
                         </span>
-                        {getTrendIcon(visitaMedia, previousAvg)}
+                        {visitaVals.length > 0 && getTrendIcon(visitaMedia, previousAvg)}
                       </div>
                     </td>
                   );

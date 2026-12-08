@@ -75,6 +75,7 @@ const MASTER_GROUPS: MenuGroup[] = [
       },
       { icon: BarChart3, label: 'Reunião Mensal N1 (PRG Escolas)', path: '/reuniao-mensal-escolas', allowedTiers: ['admin', 'manager'], requiresAcao: ['registro_apoio_presencial'] },
       
+      { icon: TrendingUp, label: 'Evolução Professor', path: '/evolucao-professor', allowedTiers: ['admin', 'manager', 'operational'] },
       { icon: PlusCircle, label: 'Adicionar Ação', path: '/adicionar-acao', allowedTiers: ['admin', 'manager', 'operational', 'local'] },
       { icon: Calendar, label: 'Programação', path: '/programacao', allowedTiers: ['admin', 'manager', 'local', 'observer'] },
       { icon: Calendar, label: 'Meu Calendário', path: '/aap/calendario', allowedTiers: ['operational'] },
@@ -114,7 +115,6 @@ const MASTER_GROUPS: MenuGroup[] = [
     label: 'Desabilitados',
     adminOnly: true,
     items: [
-      { icon: TrendingUp, label: 'Evolução Professor', path: '/evolucao-professor', disabled: true },
       { icon: Eye, label: 'Pontos Observados', path: '/pontos-observados', disabled: true },
       { icon: ClipboardList, label: 'Visualização Apoio Presencial', path: '/visualizacao-apoio-presencial', disabled: true },
       { icon: ClipboardList, label: 'Visualização Apoio com Coordenação', path: '/visualizacao-consultoria', disabled: true },
